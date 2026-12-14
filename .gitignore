@@ -1,0 +1,23 @@
+node_modules
+dist
+.env
+data
+uploads
+*.log
+android/app/google-services.json
+ios/App/App/GoogleService-Info.plist
+firebase-service-account.json
+*.p8
+scripts/.demo-session.json
+dist-ios
+dist-android
+
+# Android signing (keep a backup!)
+android/keystore.properties
+android/app/*.jks
+
+.firebase/
+android/app/build/
+android/.gradle/
+android/build/
+ios/App/build/

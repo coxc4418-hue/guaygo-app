@@ -1,0 +1,78 @@
+@import "tailwindcss";
+@import "@fontsource-variable/plus-jakarta-sans";
+@import "@fontsource-variable/outfit";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans Variable", system-ui, sans-serif;
+  --font-display: "Outfit Variable", "Plus Jakarta Sans Variable", system-ui, sans-serif;
+
+  --color-brand-50: #eef3ff;
+  --color-brand-100: #dbe5ff;
+  --color-brand-200: #bfd0ff;
+  --color-brand-300: #93afff;
+  --color-brand-400: #5f84fb;
+  --color-brand-500: #2f5bf5;
+  --color-brand-600: #1d47e6;
+  --color-brand-700: #1838c4;
+  --color-brand-800: #18309c;
+  --color-brand-900: #0f1b4d;
+
+  --color-sun-300: #ffd75e;
+  --color-sun-400: #ffc629;
+  --color-sun-500: #f5b100;
+  --color-sun-600: #d18f00;
+
+  --color-ink: #0f1b4d;
+  --color-muted: #6b7591;
+  --color-line: #e6eaf5;
+  --color-canvas: #f5f7ff;
+
+  --shadow-card: 0 1px 2px rgb(15 27 77 / 0.04), 0 8px 24px -8px rgb(15 27 77 / 0.12);
+  --shadow-float: 0 12px 32px -8px rgb(29 71 230 / 0.45);
+
+  --animate-float: float 6s ease-in-out infinite;
+  --animate-pop: pop 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.4);
+  --animate-fade-up: fade-up 0.35s ease-out both;
+
+  @keyframes float {
+    0%, 100% { transform: translate(0, 0); }
+    33% { transform: translate(6px, -10px); }
+    66% { transform: translate(-6px, 6px); }
+  }
+  @keyframes pop {
+    0% { transform: scale(0.6); opacity: 0; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  @keyframes fade-up {
+    from { transform: translateY(8px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+  }
+  @keyframes eq {
+    0%, 100% { transform: scaleY(0.28); }
+    50% { transform: scaleY(1); }
+  }
+}
+
+@layer base {
+  html { -webkit-text-size-adjust: 100%; }
+  html, body, #root { height: 100%; }
+  body {
+    @apply bg-canvas text-ink font-sans antialiased;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+  h1, h2, h3 { @apply font-display tracking-tight; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  input, textarea, select { font-size: 16px; } /* no zoom on iOS */
+  :focus-visible { outline: 2px solid var(--color-brand-500); outline-offset: 2px; }
+}
+
+@utility pt-safe { padding-top: env(safe-area-inset-top); }
+@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+}
+@utility card { @apply bg-white rounded-3xl shadow-card; }
+@utility tap { @apply transition active:scale-[0.97]; }

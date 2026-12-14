@@ -1,0 +1,380 @@
+rules_version = '2';
+
+// GuayGo runs on Firebase's free plan (no server), so these rules ARE the backend:
+// they decide who can vote, when a photo becomes valid and how many points move.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------ helpers
+    function authed() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function doc(p) { return path('/databases/' + database + '/documents/' + p); }
+    function d() { return request.resource.data; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function onlyChanged(keys) { return changed().hasOnly(keys); }
+    function str(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function optStr(v, max) { return v == null || (v is string && v.size() <= max); }
+
+    function isAdmin() {
+      return authed() && request.auth.token.email_verified == true
+        && exists(doc('admins/' + request.auth.token.email.lower()));
+    }
+    function profile(uid) { return get(doc('users/' + uid)).data; }
+    function notBanned() { return profile(me()).get('banned', false) == false; }
+
+    function league(lid) { return get(doc('leagues/' + lid)).data; }
+    function leagueAfter(lid) { return getAfter(doc('leagues/' + lid)).data; }
+    function isMember(lid) { return exists(doc('leagues/' + lid + '/members/' + me())); }
+    function leagueAdmin(lid) { return league(lid).adminId == me() || isAdmin(); }
+    function leagueOpen(lid) { return league(lid).status == 'active' && request.time < league(lid).endsAt; }
+
+    function completionPath(lid, cid) { return doc('leagues/' + lid + '/completions/' + cid); }
+
+    // Points given for a photo: the completion flips pending -> valid in this same batch.
+    function missionAward(uid, award, delta) {
+      let parts = award.split(':');
+      let c = completionPath(parts[1], parts[2]);
+      return award.matches('c:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+')
+        && get(c).data.status == 'pending' && getAfter(c).data.status == 'valid'
+        && get(c).data.userId == uid && delta == get(c).data.points;
+    }
+    // +10 for a new friendship, once per pair ever (friendRewards is create-only).
+    function friendAward(uid, award, delta) {
+      let key = award.split(':')[1];
+      return award.matches('f:[A-Za-z0-9]+_[A-Za-z0-9]+')
+        && !exists(doc('friendRewards/' + key)) && existsAfter(doc('friendRewards/' + key))
+        && uid in key.split('_') && delta == 10;
+    }
+
+    // ------------------------------------------------------------ config
+    match /config/{name} {
+      allow read: if authed();
+      allow write: if isAdmin();
+    }
+    // each person may only ask "am I an admin?" (doc id = email)
+    match /admins/{email} {
+      allow get: if authed() && request.auth.token.email != null && request.auth.token.email.lower() == email;
+    }
+
+    // ------------------------------------------------------------ users
+    function validProfile(p) {
+      return str(p.username, 3, 20) && p.usernameLower == p.username.lower()
+        && p.username.matches('[A-Za-z0-9_.ÁÉÍÓÚáéíóúÑñÜü]+')
+        && str(p.publicId, 6, 8) && optStr(p.avatar, 70000) && optStr(p.bio, 160)
+        && str(p.profileType, 2, 20) && p.isPrivate is bool;
+    }
+    function userKeys() {
+      return ['username', 'usernameLower', 'publicId', 'avatar', 'bio', 'profileType', 'isPrivate',
+              'points', 'missions', 'leagueId', 'createdAt', 'lastSeen', 'banned', 'award'];
+    }
+    function leagueIdOk(uid) {
+      let before = resource.data.leagueId;
+      let after = d().leagueId;
+      return before == after || after == null
+        || (before == null && existsAfter(doc('leagues/' + after + '/members/' + uid)));
+    }
+
+    match /users/{uid} {
+      allow read: if authed();
+      allow create: if authed() && uid == me() && d().keys().hasOnly(userKeys())
+        && validProfile(d()) && d().points == 0 && d().missions == 0
+        && d().banned == false && d().leagueId == null && d().award == null
+        && getAfter(doc('usernames/' + d().usernameLower)).data.uid == me();
+      allow update: if authed() && (
+        // my own profile (I can never raise my own points here)
+        (uid == me() && onlyChanged(['username', 'usernameLower', 'avatar', 'bio', 'profileType', 'isPrivate', 'lastSeen', 'leagueId', 'points', 'missions'])
+          && validProfile(d()) && d().points <= resource.data.points && d().missions <= resource.data.missions
+          && leagueIdOk(uid)
+          && (d().usernameLower == resource.data.usernameLower || getAfter(doc('usernames/' + d().usernameLower)).data.uid == me()))
+        // points awarded by whoever casts the deciding vote / accepts the friendship
+        || (onlyChanged(['points', 'missions', 'award']) && d().award is string && (
+              (missionAward(uid, d().award, d().points - resource.data.points) && d().missions == resource.data.missions + 1)
+           || (friendAward(uid, d().award, d().points - resource.data.points) && d().missions == resource.data.missions)))
+        || (isAdmin() && onlyChanged(['banned']))
+      );
+      allow delete: if authed() && uid == me();
+
+      match /private/{docId} { allow read, write: if authed() && uid == me(); }
+      match /blocks/{other} { allow read, write: if authed() && uid == me(); }
+      match /notifications/{nid} {
+        allow read, delete: if authed() && uid == me();
+        allow update: if authed() && uid == me() && onlyChanged(['read']);
+        allow create: if authed() && d().from == me() && d().read == false && d().at == request.time
+          && d().keys().hasOnly(['type', 'title', 'body', 'link', 'from', 'read', 'at'])
+          && str(d().type, 2, 20) && str(d().title, 1, 80) && str(d().body, 0, 200) && optStr(d().link, 120);
+      }
+    }
+
+    match /usernames/{name} {
+      // sign-up checks availability before the account exists
+      allow get: if true;
+      allow create: if authed() && d().uid == me() && name == name.lower() && d().keys().hasOnly(['uid']);
+      allow delete: if authed() && resource.data.uid == me();
+    }
+
+    // ------------------------------------------------------------ leagues
+    function validLeague(l) {
+      return str(l.name, 3, 40) && str(l.code, 6, 6) && l.isPublic is bool && l.isEvent is bool && l.isExpress is bool
+        && l.dailyMissions is int && l.dailyMissions >= 0 && l.dailyMissions <= 40
+        && l.maxMembers is int && l.maxMembers >= 2 && (l.maxMembers <= 10 || l.isEvent)
+        && l.endsAt is timestamp && optStr(l.venueName, 80) && optStr(l.logo, 120000);
+    }
+
+    match /leagueCodes/{code} {
+      allow get: if authed();
+      allow create: if authed() && getAfter(doc('leagues/' + d().lid)).data.code == code
+        && getAfter(doc('leagues/' + d().lid)).data.adminId == me();
+    }
+
+    match /leagues/{lid} {
+      allow get: if authed();
+      allow list: if authed() && (resource.data.isPublic == true || resource.data.isEvent == true);
+      allow create: if authed() && d().adminId == me() && d().season == 1 && d().status == 'active'
+        && validLeague(d()) && (d().isEvent == false || isAdmin())
+        && d().memberCount == (d().isEvent ? 0 : 1)
+        && (d().isEvent || existsAfter(doc('leagues/' + lid + '/members/' + me())))
+        && getAfter(doc('leagueCodes/' + d().code)).data.lid == lid;
+      allow update: if authed() && (
+        // league admin settings, renewing seasons, handing over, closing
+        ((resource.data.adminId == me() || isAdmin())
+          && onlyChanged(['name', 'isPublic', 'venueName', 'venueAddress', 'logo', 'themeColor', 'season', 'startsAt', 'endsAt', 'status', 'durationDays', 'adminId', 'memberCount'])
+          && validLeague(d())
+          && (d().season == resource.data.season || d().season == resource.data.season + 1)
+          && (d().memberCount == resource.data.memberCount || d().memberCount == resource.data.memberCount - 1))
+        // someone joins
+        || (onlyChanged(['memberCount']) && d().memberCount == resource.data.memberCount + 1
+            && !exists(doc('leagues/' + lid + '/members/' + me())) && existsAfter(doc('leagues/' + lid + '/members/' + me()))
+            && resource.data.status == 'active' && request.time < resource.data.endsAt
+            && (resource.data.isEvent || resource.data.memberCount < resource.data.maxMembers))
+        // someone leaves
+        || (onlyChanged(['memberCount']) && d().memberCount == resource.data.memberCount - 1
+            && exists(doc('leagues/' + lid + '/members/' + me())) && !existsAfter(doc('leagues/' + lid + '/members/' + me())))
+      );
+
+      match /members/{uid} {
+        allow read: if authed();
+        allow create: if authed() && uid == me() && d().points == 0 && d().season == leagueAfter(lid).season
+          && d().keys().hasOnly(['points', 'season', 'joinedAt', 'award'])
+          && profile(me()).leagueId == null && getAfter(doc('users/' + me())).data.leagueId == lid
+          && (exists(doc('leagues/' + lid))
+                ? leagueAfter(lid).memberCount == league(lid).memberCount + 1
+                : (leagueAfter(lid).memberCount == 1 && leagueAfter(lid).adminId == me()));
+        allow delete: if authed() && (uid == me() || leagueAdmin(lid));
+        // season points: a member doc from an older season counts as 0
+        allow update: if authed() && (
+          (onlyChanged(['points', 'season', 'award']) && d().award is string && d().award.split(':')[1] == lid
+            && d().season == get(completionPath(lid, d().award.split(':')[2])).data.season
+            && missionAward(uid, d().award,
+                 d().points - (resource.data.season == d().season ? resource.data.points : 0)))
+          || (uid == me() && onlyChanged(['points']) && d().points <= resource.data.points)
+        );
+      }
+
+      // today's pack: a list of indexes into config/game.templates
+      match /days/{day} {
+        allow read: if authed();
+        allow create: if authed() && isMember(lid) && day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+          && d().ns is list && d().ns.size() >= 1 && d().ns.size() <= 40 && d().ns.toSet().size() == d().ns.size()
+          && d().expiresAt is timestamp && d().expiresAt > request.time && d().expiresAt < request.time + duration.value(30, 'h');
+      }
+
+      match /specials/{sid} {
+        allow read: if authed();
+        allow create: if authed() && leagueAdmin(lid) && str(d().title, 4, 120) && str(d().emoji, 1, 16)
+          && d().points is int && d().points >= 5 && d().points <= 100 && d().createdBy == me()
+          && optStr(d().venueName, 80) && optStr(d().description, 400);
+        allow delete: if authed() && leagueAdmin(lid);
+      }
+
+      function template(n) { return get(doc('config/game')).data.templates[n]; }
+      function missionOk(cid, c) {
+        return (c.kind == 'daily'
+            && cid == 'd_' + c.day + '_' + string(c.n)
+            && get(doc('leagues/' + lid + '/days/' + c.day)).data.ns.hasAny([c.n])
+            && template(c.n).t == c.title && template(c.n).p == c.points
+            && c.expiresAt == get(doc('leagues/' + lid + '/days/' + c.day)).data.expiresAt)
+          || (c.kind == 'special'
+            && cid == 's_' + c.ref + '_' + me()
+            && get(doc('leagues/' + lid + '/specials/' + c.ref)).data.title == c.title
+            && get(doc('leagues/' + lid + '/specials/' + c.ref)).data.points == c.points
+            && c.expiresAt is timestamp)
+          || (c.kind == 'global'
+            && cid == 'g_' + c.ref + '_' + me()
+            && get(doc('globalMissions/' + c.ref)).data.title == c.title
+            && get(doc('globalMissions/' + c.ref)).data.points == c.points
+            && c.expiresAt is timestamp);
+      }
+      function newSubmission(cid) {
+        let c = d();
+        return c.userId == me() && isMember(lid) && notBanned() && leagueOpen(lid)
+          && c.keys().hasOnly(['kind', 'ref', 'day', 'n', 'title', 'emoji', 'points', 'userId', 'season', 'thumb', 'caption', 'track', 'status', 'yes', 'no', 'votes', 'needed', 'createdAt', 'expiresAt'])
+          && c.status == 'pending' && c.yes == 0 && c.no == 0 && c.votes == {}
+          && c.season == league(lid).season && c.createdAt == request.time && request.time < c.expiresAt
+          && c.needed == ((league(lid).isExpress || league(lid).memberCount <= 2) ? 1 : 2)
+          && str(c.thumb, 100, 60000) && optStr(c.caption, 140)
+          && missionOk(cid, c)
+          && getAfter(doc('leagues/' + lid + '/photos/' + cid)).data.userId == me();
+      }
+      function vote(cid) {
+        let old = resource.data;
+        let c = d();
+        let v = c.votes[me()];
+        let award = 'c:' + lid + ':' + cid;
+        return me() != old.userId && isMember(lid) && old.status == 'pending'
+          && request.time < old.expiresAt && request.time < league(lid).endsAt
+          && !(me() in old.votes)
+          && onlyChanged(['votes', 'yes', 'no', 'status', 'resolvedAt'])
+          && c.votes.diff(old.votes).affectedKeys().hasOnly([me()]) && v is bool
+          && c.yes == old.yes + (v ? 1 : 0) && c.no == old.no + (v ? 0 : 1)
+          && c.status == (c.yes >= old.needed ? 'valid' : (c.no >= old.needed ? 'invalid' : 'pending'))
+          && (c.status != 'valid' || (
+                getAfter(doc('users/' + old.userId)).data.award == award
+                && (!exists(doc('leagues/' + lid + '/members/' + old.userId))
+                    || getAfter(doc('leagues/' + lid + '/members/' + old.userId)).data.award == award)));
+      }
+
+      match /completions/{cid} {
+        allow read: if authed();
+        allow create: if authed() && newSubmission(cid);
+        allow update: if authed() && (vote(cid)
+          // a rejected daily mission can be claimed again
+          || (resource.data.status == 'invalid' && resource.data.kind == 'daily' && newSubmission(cid)));
+        allow delete: if authed() && (resource.data.userId == me() || leagueAdmin(lid));
+      }
+
+      match /photos/{cid} {
+        allow read: if authed();
+        allow create, update: if authed() && d().userId == me() && str(d().data, 100, 900000)
+          && getAfter(doc('leagues/' + lid + '/completions/' + cid)).data.userId == me();
+        allow delete: if authed() && (resource.data.userId == me() || leagueAdmin(lid));
+      }
+    }
+
+    // gallery queries across leagues
+    match /{path=**}/completions/{cid} { allow read: if authed(); }
+
+    match /globalMissions/{gid} {
+      allow read: if authed();
+      allow write: if isAdmin();
+    }
+    function validTrackMeta(t) {
+      return str(t.title, 2, 80) && str(t.artist, 1, 60) && str(t.genre, 2, 30)
+        && optStr(t.description, 300) && optStr(t.coverUrl, 120000) && t.isOriginal is bool;
+    }
+    function validCommunityTrack(t) {
+      return t.uploadedBy == me() && validTrackMeta(t)
+        && t.keys().hasOnly(['title', 'artist', 'url', 'coverUrl', 'durationSec', 'genre', 'description',
+            'isOriginal', 'uploadedBy', 'source', 'chunkCount', 'mimeType', 'peaks',
+            'likes', 'likeCount', 'plays', 'commentCount', 'createdAt'])
+        && t.durationSec is int && t.durationSec >= 1 && t.durationSec <= 900
+        && ((t.source == 'chunks' && t.url == '' && t.chunkCount is int && t.chunkCount >= 1 && t.chunkCount <= 30 && str(t.mimeType, 5, 60))
+          || (t.source == 'url' && str(t.url, 8, 500) && t.chunkCount == 0 && optStr(t.mimeType, 60)))
+        && t.peaks is list && t.peaks.size() <= 64
+        && t.likes == [] && t.likeCount == 0 && t.plays == 0 && t.commentCount == 0
+        && t.createdAt == request.time;
+    }
+    function validTrackLike() {
+      let oldLikes = resource.data.get('likes', []);
+      let newLikes = d().likes;
+      return onlyChanged(['likes', 'likeCount']) && newLikes is list && d().likeCount == newLikes.size() && (
+        (!(me() in oldLikes) && me() in newLikes && newLikes.size() == oldLikes.size() + 1 && newLikes.hasAll(oldLikes))
+        || (me() in oldLikes && !(me() in newLikes) && newLikes.size() == oldLikes.size() - 1 && oldLikes.hasAll(newLikes))
+      );
+    }
+
+    match /tracks/{tid} {
+      allow read: if authed();
+      allow create: if authed() && notBanned() && (isAdmin() || validCommunityTrack(d()));
+      allow update: if authed() && notBanned() && (
+        isAdmin()
+        || (resource.data.get('uploadedBy', '') == me()
+            && onlyChanged(['title', 'artist', 'genre', 'description', 'coverUrl', 'isOriginal'])
+            && validTrackMeta(d()))
+        || validTrackLike()
+        || (onlyChanged(['plays']) && d().plays is int && d().plays == resource.data.get('plays', 0) + 1)
+        || (onlyChanged(['commentCount']) && d().commentCount is int
+            && (d().commentCount == resource.data.get('commentCount', 0) + 1
+              || (d().commentCount == resource.data.get('commentCount', 0) - 1 && d().commentCount >= 0)))
+      );
+      allow delete: if authed() && (resource.data.get('uploadedBy', '') == me() || isAdmin());
+
+      match /chunks/{idx} {
+        allow read: if authed();
+        allow create: if authed() && notBanned() && d().uploadedBy == me()
+          && d().keys().hasOnly(['i', 'data', 'uploadedBy'])
+          && d().i is int && d().i >= 0 && d().i < 30 && str(d().data, 10, 750000)
+          && get(doc('tracks/' + tid)).data.get('uploadedBy', '') == me();
+        allow delete: if authed() && (resource.data.get('uploadedBy', '') == me() || isAdmin());
+      }
+
+      match /comments/{cid} {
+        allow read: if authed();
+        allow create: if authed() && notBanned() && d().userId == me() && d().at == request.time
+          && d().keys().hasOnly(['userId', 'text', 'at']) && str(d().text, 1, 300);
+        allow delete: if authed() && (resource.data.userId == me()
+          || get(doc('tracks/' + tid)).data.get('uploadedBy', '') == me() || isAdmin());
+      }
+    }
+
+    // ------------------------------------------------------------ social
+    match /friendships/{key} {
+      allow get: if authed() && me() in key.split('_');
+      allow list: if authed() && me() in resource.data.users;
+      allow create: if authed() && d().requester == me() && d().users.size() == 2 && me() in d().users
+        && d().users[0] < d().users[1] && key == d().users[0] + '_' + d().users[1]
+        && d().status == 'pending' && d().keys().hasOnly(['users', 'requester', 'status', 'createdAt', 'acceptedAt'])
+        && !exists(doc('users/' + (d().users[0] == me() ? d().users[1] : d().users[0]) + '/blocks/' + me()));
+      allow update: if authed() && me() in resource.data.users && me() != resource.data.requester
+        && resource.data.status == 'pending' && d().status == 'accepted' && onlyChanged(['status', 'acceptedAt']);
+      allow delete: if authed() && me() in resource.data.users;
+    }
+    match /friendRewards/{key} {
+      allow get: if authed() && me() in key.split('_');
+      allow create: if authed() && me() in key.split('_')
+        && get(doc('friendships/' + key)).data.status == 'pending'
+        && getAfter(doc('friendships/' + key)).data.status == 'accepted';
+    }
+
+    match /reports/{rid} {
+      allow create: if authed() && d().reporter == me() && str(d().reason, 2, 600)
+        && d().targetType in ['user', 'completion', 'message', 'track'] && str(d().targetId, 1, 200);
+      allow read, update, delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------ chat
+    function canDirect(a, b) {
+      let key = a + '_' + b;
+      let other = a == me() ? b : a;
+      return !exists(doc('users/' + other + '/blocks/' + me()))
+        && ((exists(doc('friendships/' + key)) && get(doc('friendships/' + key)).data.status == 'accepted')
+          || (profile(a).leagueId != null && profile(a).leagueId == profile(b).leagueId));
+    }
+
+    match /conversations/{cid} {
+      allow read: if authed() && me() in resource.data.members;
+      allow create: if authed() && d().createdBy == me() && me() in d().members
+        && d().members.size() >= 2 && d().members.size() <= 50
+        && ((d().type == 'group' && str(d().name, 2, 40))
+          || (d().type == 'direct' && d().members.size() == 2 && d().members[0] < d().members[1]
+              && cid == 'd_' + d().members[0] + '_' + d().members[1] && canDirect(d().members[0], d().members[1])));
+      allow update: if authed() && me() in resource.data.members && (
+        (onlyChanged(['lastMessage', 'lastAt', 'reads']) && d().members == resource.data.members)
+        || (resource.data.type == 'group' && onlyChanged(['members', 'lastMessage', 'lastAt', 'reads', 'name'])
+            && d().members.size() <= 50 && str(d().name, 2, 40))
+      );
+
+      match /messages/{mid} {
+        allow read: if authed() && me() in get(doc('conversations/' + cid)).data.members;
+        allow create: if authed() && d().from == me() && d().at == request.time
+          && me() in get(doc('conversations/' + cid)).data.members && notBanned()
+          && d().keys().hasOnly(['from', 'type', 'text', 'image', 'track', 'at'])
+          && ((d().type == 'text' && str(d().text, 1, 2000))
+            || (d().type == 'image' && str(d().image, 100, 700000) && optStr(d().text, 1000))
+            || (d().type == 'track' && d().track is map && str(d().track.id, 1, 120) && str(d().track.title, 1, 80)
+                && str(d().track.artist, 1, 60) && optStr(d().track.coverUrl, 120000) && optStr(d().text, 300))
+            || (d().type == 'system' && str(d().text, 1, 200)));
+        allow update: if isAdmin();
+      }
+    }
+  }
+}
