@@ -4,7 +4,10 @@
     "target": {
       "namespace": "android_app",
       "package_name": "com.segnini.guaygo",
-      "sha256_cert_fingerprints": ["BB:29:01:CA:6E:2F:1E:9A:93:11:BB:22:27:DE:18:7E:1D:53:D0:79:E9:31:CA:26:88:7D:2D:30:70:1C:D8:19"]
+      "sha256_cert_fingerprints": [
+        "C4:2C:3E:35:A5:BF:63:CA:75:09:E8:04:E9:45:4D:F4:E8:E1:0D:77:5F:B1:85:72:D0:B4:8B:B3:77:17:11:89",
+        "BB:29:01:CA:6E:2F:1E:9A:93:11:BB:22:27:DE:18:7E:1D:53:D0:79:E9:31:CA:26:88:7D:2D:30:70:1C:D8:19"
+      ]
     }
   }
 ]
