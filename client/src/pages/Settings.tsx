@@ -48,7 +48,7 @@ export default function SettingsPage() {
       <Card className="divide-y divide-line overflow-hidden">
         <Row icon={<Shield className="size-5" />} label="Política de privacidad" href="/privacidad" />
         <Row icon={<FileText className="size-5" />} label="Términos y normas de la comunidad" href="/terminos" />
-        <div className="flex items-center gap-4 p-4 text-muted text-sm"><Info className="size-5" /> GuayGo 1.0 · {platform === "web" ? "Web" : platform === "ios" ? "iOS" : "Android"}</div>
+        <div className="flex items-center gap-4 p-4 text-muted text-sm"><Info className="size-5" /> GuayGo 1.1.0 · {platform === "web" ? "Web" : platform === "ios" ? "iOS" : "Android"}</div>
       </Card>
       <Card className="divide-y divide-line overflow-hidden">
         <Row icon={<LogOut className="size-5" />} label="Cerrar sesión" onClick={async () => { await logout(); toast.success("Sesión cerrada"); }} danger />

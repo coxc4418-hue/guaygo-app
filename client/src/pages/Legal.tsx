@@ -2,13 +2,13 @@ import { LogoMark, Wordmark } from "@/components/ui";
 
 // Plain-language starting texts. The owner should review them with a lawyer before publishing.
 const privacy = [
-  ["Qué datos guardamos", "Tu nombre de usuario, correo, foto de perfil, la descripción que escribas, las fotos que subes a las misiones, tus mensajes, tus amigos y tus puntos. Si entras con Google o Apple recibimos tu nombre, correo e identificador de esa cuenta."],
-  ["Dónde se guardan", "En Google Firebase (Firestore y Firebase Authentication), con acceso protegido por reglas de seguridad."],
-  ["Para qué los usamos", "Solo para que el juego funcione: mostrar tus fotos a tu liga para que las validen, calcular el ranking, avisarte de novedades y permitir el chat. No vendemos tus datos ni mostramos publicidad personalizada."],
-  ["Fotos y ubicación", "Al subir una foto la comprimimos en tu teléfono y eliminamos sus metadatos (incluida la ubicación GPS). Tus fotos las ve tu liga; tu galería la ve cualquiera, o solo tus amigos si activas el perfil privado."],
-  ["Tus derechos", "Puedes editar tu perfil cuando quieras y eliminar tu cuenta desde Ajustes → Eliminar mi cuenta. Al hacerlo borramos tu perfil, fotos, amistades y puntos de forma permanente."],
-  ["Menores", "GuayGo es para personas de 13 años o más."],
-  ["Contacto", "Para cualquier duda sobre tus datos, escríbenos al correo de soporte indicado en la tienda de aplicaciones."],
+  ["Qué datos guardamos", "Tu nombre de usuario, correo, foto de perfil, la descripción que escribas, las fotos que subes a las misiones, los audios o pistas que subes a GuayGo Música, tus mensajes, tus amigos y tus puntos. Si entras con Google o Apple recibimos tu nombre, correo e identificador de esa cuenta."],
+  ["Dónde se guardan", "En Google Firebase (Firestore y Firebase Authentication), con acceso protegido por reglas de seguridad y cifrado en tránsito (HTTPS/TLS)."],
+  ["Para qué los usamos", "Solo para que el juego funcione: mostrar tus fotos a tu liga para que las validen, calcular el ranking, reproducir y compartir música dentro de la comunidad, avisarte de novedades y permitir el chat. No vendemos tus datos ni mostramos publicidad personalizada."],
+  ["Fotos, audio y ubicación", "Al subir una foto la comprimimos en tu teléfono y eliminamos sus metadatos (incluida la ubicación GPS). El micrófono solo se usa si decides grabar audio o notas de voz dentro de la app. Tus fotos las ve tu liga; tu galería la ve cualquiera, o solo tus amigos si activas el perfil privado."],
+  ["Eliminación de cuenta y tus derechos", "Puedes editar tu perfil cuando quieras y eliminar tu cuenta directamente en la app desde Ajustes → Eliminar mi cuenta. También puedes solicitar la eliminación escribiendo a mayraworkdrive@gmail.com desde el correo asociado a tu cuenta. Al eliminarla borramos tu perfil, fotos, audios, amistades y puntos de forma permanente."],
+  ["Menores", "GuayGo es para personas de 13 años o más. No recopilamos intencionalmente datos de menores de 13 años."],
+  ["Contacto", "Para cualquier duda sobre privacidad, soporte o eliminación de datos, escríbenos a mayraworkdrive@gmail.com."],
 ];
 const terms = [
   ["Juega limpio", "Las fotos deben ser tuyas y tomadas para la misión. Votar de forma honesta es parte del juego."],
@@ -27,7 +27,7 @@ export default function LegalPage() {
       <div className="max-w-2xl mx-auto px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-12">
         <a href="/" className="flex items-center gap-2"><LogoMark size={34} /><Wordmark className="text-2xl" /></a>
         <h1 className="text-3xl font-extrabold mt-6">{isPrivacy ? "Política de privacidad" : "Términos y normas de la comunidad"}</h1>
-        <p className="text-muted mt-1">Última actualización: octubre de 2026</p>
+        <p className="text-muted mt-1">Última actualización: diciembre de 2026</p>
         <div className="mt-6 space-y-5">
           {items.map(([t, d]) => (
             <section key={t} className="card p-5">

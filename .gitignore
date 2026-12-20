@@ -11,13 +11,9 @@ firebase-service-account.json
 scripts/.demo-session.json
 dist-ios
 dist-android
+dist-playstore
+.firebase/
 
 # Android signing (keep a backup!)
 android/keystore.properties
 android/app/*.jks
-
-.firebase/
-android/app/build/
-android/.gradle/
-android/build/
-ios/App/build/

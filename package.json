@@ -1,6 +1,6 @@
 {
   "name": "guaygo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -15,6 +15,7 @@
     "cap:sync": "vite build --mode native && cap sync",
     "android": "npm run cap:sync && cap open android",
     "android:apk": "npm run cap:sync && cd android && gradlew assembleRelease",
+    "android:aab": "npm run cap:sync && cd android && gradlew bundleRelease",
     "ios": "npm run cap:sync && cap open ios",
     "ios:package": "npm run cap:sync && node scripts/package-ios.mjs",
     "emulators": "firebase emulators:start --only auth,firestore",
