@@ -55,7 +55,7 @@ function Shell() {
     });
   }, []);
 
-  if (location.startsWith("/privacidad") || location.startsWith("/terminos")) {
+  if (location.startsWith("/privacidad") || location.startsWith("/terminos") || location.startsWith("/seguridad-infantil")) {
     return <Suspense fallback={<Fallback />}><LegalPage /></Suspense>;
   }
   if (!ready) return <Splash />;

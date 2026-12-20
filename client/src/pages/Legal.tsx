@@ -19,14 +19,29 @@ const terms = [
   ["Cambios", "Podemos actualizar estos términos; te avisaremos dentro de la app si hay cambios importantes."],
 ];
 
+const childSafety = [
+  ["Política de tolerancia cero (CSAE / CSAM)", "GuayGo mantiene una política estricta de tolerancia cero contra cualquier forma de abuso sexual infantil, explotación sexual infantil (CSAE) o material de abuso sexual infantil (CSAM). Cualquier contenido, mensaje, foto o audio que involucre o promueva explotación o abuso de menores está estrictamente prohibido."],
+  ["Requisitos de edad", "GuayGo está dirigida exclusivamente a personas de 13 años o más. No permitimos cuentas ni recopilación intencional de datos de menores de 13 años."],
+  ["Reportes dentro de la app y moderación", "Todos los usuarios pueden reportar cualquier publicación, foto, pista de audio, mensaje o perfil directamente dentro de la app GuayGo usando el botón Reportar, así como bloquear inmediatamente a otros usuarios. Nuestro equipo revisa los reportes de seguridad infantil con máxima prioridad, elimina el contenido y suspende de forma permanente las cuentas infractoras."],
+  ["Cumplimiento legal y notificación a autoridades", "Cumplimos con todas las leyes aplicables de seguridad infantil. Cuando detectamos o recibimos reportes verificados de CSAM o CSAE, preservamos la evidencia pertinente y lo notificamos a las autoridades competentes y organismos especializados (incluyendo NCMEC cuando corresponda)."],
+  ["Contacto de seguridad infantil", "Si deseas reportar un problema relacionado con la seguridad de menores o consultar nuestras prácticas en GuayGo, escríbenos directamente a mayraworkdrive@gmail.com."],
+];
+
 export default function LegalPage() {
-  const isPrivacy = window.location.pathname.startsWith("/privacidad");
-  const items = isPrivacy ? privacy : terms;
+  const path = window.location.pathname;
+  const isPrivacy = path.startsWith("/privacidad");
+  const isChildSafety = path.startsWith("/seguridad-infantil");
+  const items = isChildSafety ? childSafety : isPrivacy ? privacy : terms;
+  const heading = isChildSafety
+    ? "Estándares de seguridad infantil (GuayGo)"
+    : isPrivacy
+      ? "Política de privacidad"
+      : "Términos y normas de la comunidad";
   return (
     <div className="min-h-dvh bg-canvas">
       <div className="max-w-2xl mx-auto px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-12">
         <a href="/" className="flex items-center gap-2"><LogoMark size={34} /><Wordmark className="text-2xl" /></a>
-        <h1 className="text-3xl font-extrabold mt-6">{isPrivacy ? "Política de privacidad" : "Términos y normas de la comunidad"}</h1>
+        <h1 className="text-3xl font-extrabold mt-6">{heading}</h1>
         <p className="text-muted mt-1">Última actualización: diciembre de 2026</p>
         <div className="mt-6 space-y-5">
           {items.map(([t, d]) => (
