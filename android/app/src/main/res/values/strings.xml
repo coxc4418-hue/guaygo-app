@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">GuayGo</string>
     <string name="title_activity_main">GuayGo</string>
-    <string name="package_name">com.guaygo.app</string>
-    <string name="custom_url_scheme">com.guaygo.app</string>
+    <string name="package_name">com.segnini.guaygo</string>
+    <string name="custom_url_scheme">com.segnini.guaygo</string>
     <string name="app_host">guaygo-app.web.app</string>
 </resources>

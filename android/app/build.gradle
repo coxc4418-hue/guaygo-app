@@ -9,7 +9,7 @@ android {
     namespace = "com.guaygo.app"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.guaygo.app"
+        applicationId "com.segnini.guaygo"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 2

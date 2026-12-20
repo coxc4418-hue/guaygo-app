@@ -1,7 +1,7 @@
 # Guía de Publicación en Google Play Store — GuayGo (`v1.1.0`)
 
 **Cuenta de Google Play Console:** `mayraworkdrive@gmail.com`  
-**Package ID (Application ID):** `com.guaygo.app`  
+**Package ID (Application ID):** `com.segnini.guaygo`  
 **Versión:** `1.1.0` (`versionCode: 2`) · **Target SDK:** `36` (Android 16) · **Min SDK:** `24` (Android 7.0)  
 **Producción Web / Backend:** `https://guaygo-app.web.app` (Firebase `guaygo-app`)
 
@@ -117,5 +117,5 @@ Todos los archivos exactos que pide Google Play Console ya están generados y va
 Cuando Google Play procese tu `.aab` por primera vez:
 1. En Google Play Console ve a **Configuración → Integridad de la app (App Integrity) → Firma de apps de Google Play**.
 2. Copia el **Certificado de firma de la app → Huella digital SHA-1** (y también el **SHA-256**).
-3. Entra a **Firebase Console** (`https://console.firebase.google.com/project/guaygo-app/settings/general`) → selecciona la app Android `com.guaygo.app` → **Añadir huella digital** y pega ese SHA-1 y SHA-256.
+3. Entra a **Firebase Console** (`https://console.firebase.google.com/project/guaygo-app/settings/general`) → selecciona la app Android `com.segnini.guaygo` → **Añadir huella digital** y pega ese SHA-1 y SHA-256.
 4. *(Opcional)* Actualiza también `client/public/.well-known/assetlinks.json` con el SHA-256 de firma de Google Play para que los enlaces `https://guaygo-app.web.app/l/...` y `/musica` abran la app directamente.

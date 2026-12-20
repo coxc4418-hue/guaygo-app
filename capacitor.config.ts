@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
 const config: CapacitorConfig = {
-  appId: "com.guaygo.app",
+  appId: "com.segnini.guaygo",
   appName: "GuayGo",
   webDir: "dist/public",
   // CAP_LOCAL_TEST=1 only for testing against a local http server from an emulator.
