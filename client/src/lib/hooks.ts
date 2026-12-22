@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { doc, onSnapshot, collection, query, orderBy, limitToLast, getDocs, endBefore } from "firebase/firestore";
+import { doc, onSnapshot, collection, query, orderBy, limit, limitToLast, getDocs, endBefore } from "firebase/firestore";
 import { db } from "./firebase";
 import { useLive, useUsers, toPublic, cacheUser, ms } from "./live";
-import { userGallery, recentUsers, listDiscover, topUsers, pairKey } from "./actions";
+import { userGallery, recentUsers, listDiscover, pairKey } from "./actions";
 import type { ChatMessage, Completion, Conversation, League, PublicUser, Track, TrackComment, UserDoc } from "./types";
 
 /** Runs an async loader and keeps its result; `reload()` runs it again. */
@@ -91,7 +91,32 @@ export function useSuggestions() {
 }
 
 export const useDiscover = () => useAsync<{ leagues: League[]; events: League[] }>(listDiscover, []);
-export const useGlobalRanking = (enabled: boolean) => useAsync(async () => (await topUsers(50)).map(toPublic), [], enabled);
+
+/** Real-time global leaderboard — points & ranks update live without reloading. */
+export function useGlobalRanking(enabled: boolean) {
+  const [data, setData] = useState<PublicUser[] | undefined>(undefined);
+  const [loading, setLoading] = useState(enabled);
+  useEffect(() => {
+    if (!enabled) return;
+    setLoading((prev) => (data ? false : prev || true));
+    return onSnapshot(
+      query(collection(db, "users"), orderBy("points", "desc"), limit(50)),
+      (snap) => {
+        const list: PublicUser[] = [];
+        snap.docs.forEach((d) => {
+          const raw = d.data();
+          const u = { ...raw, id: d.id, createdAt: ms(raw.createdAt), lastSeen: ms(raw.lastSeen) } as UserDoc;
+          cacheUser(u);
+          if (!u.banned) list.push(toPublic(u));
+        });
+        setData(list);
+        setLoading(false);
+      },
+      () => setLoading(false),
+    );
+  }, [enabled]); // eslint-disable-line react-hooks/exhaustive-deps
+  return { data, loading };
+}
 
 export function useTracks(): Track[] {
   return useLive((s) => s.tracks);

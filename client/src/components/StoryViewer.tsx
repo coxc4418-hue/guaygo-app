@@ -6,8 +6,7 @@ import { X, Check, ThumbsDown, Music2, Flag, Volume2, VolumeX, Clock } from "luc
 import { toast } from "sonner";
 import { useStories } from "@/lib/selectors";
 import { vote, loadPhoto } from "@/lib/actions";
-import { resolveTrackAudio } from "@/lib/audio";
-import { usePlayer } from "@/lib/player";
+import { resolveTrackAudio, claimAudioFocus, releaseAudioFocus, destroyAudio, seekAndPlay } from "@/lib/audio";
 import { haptic } from "@/lib/native";
 import { cn, ago, errMsg } from "@/lib/utils";
 import { STORY_SECONDS } from "@shared/game";
@@ -23,120 +22,235 @@ export const useStoryViewer = create<ViewerState>((set) => ({
 }));
 
 const photoCache = new Map<string, string>();
+const HOLD_THRESHOLD_MS = 230;
 
 export function StoryViewerHost() {
   const userId = useStoryViewer((s) => s.userId);
   const data = useStories();
   if (!userId || !data.users.length) return null;
-  return <Viewer users={data.users} startUserId={userId} needed={data.votesNeeded} />;
+  return <Viewer key={userId} users={data.users} startUserId={userId} needed={data.votesNeeded} />;
 }
 
 function Viewer({ users, startUserId, needed }: { users: StoryUser[]; startUserId: string; needed: number }) {
   const close = useStoryViewer((s) => s.close);
   const [, navigate] = useLocation();
-  // keep the order fixed while open so votes don't reshuffle the list
+  // Keep the order fixed while open so votes don't reshuffle the list
   const order = useMemo(() => users.map((u) => u.userId), [startUserId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [ui, setUi] = useState(() => Math.max(0, order.indexOf(startUserId)));
   const user = users.find((u) => u.userId === order[ui]);
   const firstUnseen = (u?: StoryUser) => Math.max(0, u?.stories.findIndex((s) => s.status === "pending" && s.myVote === null && !u.isMe) ?? 0);
   const [si, setSi] = useState(() => firstUnseen(user));
-  const story = user?.stories[Math.min(si, (user?.stories.length ?? 1) - 1)];
+  const safeSi = user ? Math.max(0, Math.min(si, user.stories.length - 1)) : 0;
+  const story = user?.stories[safeSi];
   const [full, setFull] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [docHidden, setDocHidden] = useState(() => typeof document !== "undefined" && document.hidden);
   const [muted, setMuted] = useState(false);
   const [voting, setVoting] = useState(false);
   const [reporting, setReporting] = useState(false);
-  const audio = useRef<HTMLAudioElement | null>(null);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioSeqRef = useRef(0);
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+
+  const progressRef = useRef(0);
+  const currentStoryIdRef = useRef<string | null>(null);
+  const holdStartRef = useRef<number | null>(null);
+  const voteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopStoryAudio = useCallback(() => {
+    audioSeqRef.current++;
+    if (audioRef.current) {
+      destroyAudio(audioRef.current);
+      audioRef.current = null;
+    }
+    releaseAudioFocus("story");
+  }, []);
+
+  const clearVoteTimer = useCallback(() => {
+    if (voteTimerRef.current) {
+      clearTimeout(voteTimerRef.current);
+      voteTimerRef.current = null;
+    }
+  }, []);
 
   const next = useCallback(() => {
-    if (!user) return close();
-    if (si < user.stories.length - 1) return setSi(si + 1);
-    if (ui < order.length - 1) {
-      const nu = users.find((u) => u.userId === order[ui + 1]);
-      setUi(ui + 1);
-      setSi(firstUnseen(nu));
+    clearVoteTimer();
+    if (!user) {
+      // Find next existing user in order, or close
+      for (let idx = ui + 1; idx < order.length; idx++) {
+        const nu = users.find((u) => u.userId === order[idx]);
+        if (nu && nu.stories.length > 0) {
+          setUi(idx);
+          setSi(firstUnseen(nu));
+          return;
+        }
+      }
+      return close();
+    }
+    if (safeSi < user.stories.length - 1) {
+      setSi(safeSi + 1);
       return;
     }
+    for (let idx = ui + 1; idx < order.length; idx++) {
+      const nu = users.find((u) => u.userId === order[idx]);
+      if (nu && nu.stories.length > 0) {
+        setUi(idx);
+        setSi(firstUnseen(nu));
+        return;
+      }
+    }
     close();
-  }, [si, ui, user, users, order, close]);
+  }, [safeSi, ui, user, users, order, close, clearVoteTimer]);
 
-  const prev = () => {
-    if (si > 0) return setSi(si - 1);
-    if (ui > 0) { setUi(ui - 1); setSi(0); }
-  };
-
-  // full-size photo (thumbnail shows meanwhile)
-  useEffect(() => {
+  const prev = useCallback(() => {
+    clearVoteTimer();
+    if (safeSi > 0) {
+      setSi(safeSi - 1);
+      return;
+    }
+    for (let idx = ui - 1; idx >= 0; idx--) {
+      const pu = users.find((u) => u.userId === order[idx]);
+      if (pu && pu.stories.length > 0) {
+        setUi(idx);
+        setSi(pu.stories.length - 1);
+        return;
+      }
+    }
+    // Already at the very first story: restart its progress cleanly
+    progressRef.current = 0;
     setProgress(0);
+    if (audioRef.current && story?.track) {
+      try { audioRef.current.currentTime = story.track.start || 0; } catch { /* ignore */ }
+    }
+  }, [safeSi, ui, users, order, story?.track, clearVoteTimer]);
+
+  const nextRef = useRef(next);
+  nextRef.current = next;
+  const prevRef = useRef(prev);
+  prevRef.current = prev;
+
+  // If the current user disappeared (e.g. story deleted/expired), advance or close cleanly
+  useEffect(() => {
+    if (!user || !story) {
+      nextRef.current();
+    }
+  }, [user, story]);
+
+  // Body scroll lock & visibility listener (mounted ONCE, never 60fps!)
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onVis = () => setDocHidden(document.hidden);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+      else if (e.key === "ArrowRight") nextRef.current();
+      else if (e.key === "ArrowLeft") prevRef.current();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("keydown", onKey);
+      clearVoteTimer();
+      stopStoryAudio();
+    };
+  }, [close, clearVoteTimer, stopStoryAudio]);
+
+  // Full-size photo loader (thumbnail shows meanwhile)
+  useEffect(() => {
     if (!story) return;
     const cached = photoCache.get(story.id);
     setFull(cached ?? null);
     if (cached) return;
     let alive = true;
-    loadPhoto(story.leagueId, story.id).then((p) => { if (p) { photoCache.set(story.id, p); if (alive) setFull(p); } }).catch(() => {});
+    loadPhoto(story.leagueId, story.id)
+      .then((p) => {
+        if (p) {
+          photoCache.set(story.id, p);
+          if (alive) setFull(p);
+        }
+      })
+      .catch(() => {});
     return () => { alive = false; };
-  }, [story?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [story?.id, story?.leagueId]);
 
+  // Progress timer: synchronously reset progressRef when story changes so it NEVER skips Story 2!
+  const effectivePaused = paused || reporting || voting || docHidden;
   useEffect(() => {
-    if (!story || paused || reporting) return;
-    const started = performance.now() - progress * STORY_SECONDS * 1000;
+    if (!story) return;
+    if (currentStoryIdRef.current !== story.id) {
+      currentStoryIdRef.current = story.id;
+      progressRef.current = 0;
+      setProgress(0);
+    }
+    if (effectivePaused) return;
+    const durationMs = STORY_SECONDS * 1000;
+    const started = performance.now() - progressRef.current * durationMs;
     let raf = 0;
     const tick = (t: number) => {
-      const p = (t - started) / (STORY_SECONDS * 1000);
-      if (p >= 1) return next();
+      const p = Math.max(0, (t - started) / durationMs);
+      if (p >= 1) {
+        progressRef.current = 1;
+        setProgress(1);
+        nextRef.current();
+        return;
+      }
+      progressRef.current = p;
       setProgress(p);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [story?.id, paused, reporting, next]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [story?.id, effectivePaused]);
 
+  // Story music playback: exclusive focus, async cancellation token, safe seek after metadata
   useEffect(() => {
-    audio.current?.pause();
-    audio.current = null;
+    stopStoryAudio();
     if (!story?.track) return;
-    usePlayer.getState().pause();
-    let alive = true;
+    const seq = ++audioSeqRef.current;
+    claimAudioFocus("story", stopStoryAudio);
+    const startSec = story.track.start || 0;
+
     resolveTrackAudio(story.track)
-      .then((src) => {
-        if (!alive) return;
-        const a = new Audio(src);
-        a.currentTime = story.track?.start || 0;
-        a.muted = muted;
-        a.play().catch(() => {});
-        audio.current = a;
+      .then(async (src) => {
+        if (seq !== audioSeqRef.current) return;
+        const a = new Audio();
+        a.muted = mutedRef.current;
+        a.loop = false;
+        audioRef.current = a;
+        await seekAndPlay(a, src, startSec, () => seq === audioSeqRef.current);
+        if (seq === audioSeqRef.current && (paused || reporting || docHidden)) {
+          a.pause();
+        }
       })
       .catch(() => {});
+
     return () => {
-      alive = false;
-      audio.current?.pause();
+      stopStoryAudio();
     };
-  }, [story?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [story?.id, stopStoryAudio]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Sync mute & pause state to active story audio
   useEffect(() => {
-    if (!audio.current) return;
-    audio.current.muted = muted;
-    if (paused) audio.current.pause();
-    else audio.current.play().catch(() => {});
-  }, [muted, paused]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-      if (e.key === "ArrowRight") next();
-      if (e.key === "ArrowLeft") prev();
-    };
-    window.addEventListener("keydown", onKey);
-    document.body.style.overflow = "hidden";
-    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = ""; };
-  });
+    const a = audioRef.current;
+    if (!a) return;
+    a.muted = muted;
+    if (paused || reporting || docHidden) {
+      a.pause();
+    } else if (a.paused && a.src) {
+      a.play().catch(() => {});
+    }
+  }, [muted, paused, reporting, docHidden]);
 
   if (!user || !story) return null;
   const canVote = !user.isMe && story.status === "pending" && story.myVote === null && !story.expired;
 
   async function cast(isValid: boolean) {
-    if (!story) return;
+    if (!story || voting) return;
     setVoting(true);
     haptic.tap();
     try {
@@ -144,12 +258,33 @@ function Viewer({ users, startUserId, needed }: { users: StoryUser[]; startUserI
       if (r.status === "valid") toast.success(`¡Foto validada! ${user!.username} gana ${r.points} pts`);
       else if (r.status === "invalid") toast("Foto rechazada por la liga");
       haptic.success();
-      setTimeout(next, 450);
+      clearVoteTimer();
+      voteTimerRef.current = setTimeout(() => nextRef.current(), 450);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
       setVoting(false);
     }
+  }
+
+  function onZoneDown() {
+    holdStartRef.current = performance.now();
+    setPaused(true);
+  }
+
+  function onZoneUp(dir: "prev" | "next") {
+    const startedAt = holdStartRef.current;
+    holdStartRef.current = null;
+    setPaused(false);
+    if (startedAt !== null && performance.now() - startedAt < HOLD_THRESHOLD_MS) {
+      if (dir === "prev") prev();
+      else next();
+    }
+  }
+
+  function onZoneCancel() {
+    holdStartRef.current = null;
+    setPaused(false);
   }
 
   const chip = story.expired
@@ -167,21 +302,35 @@ function Viewer({ users, startUserId, needed }: { users: StoryUser[]; startUserI
         <div className="absolute inset-x-0 top-0 h-40 bg-gradient-to-b from-black/70 to-transparent pointer-events-none" />
         <div className="absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/85 via-black/40 to-transparent pointer-events-none" />
 
-        <button aria-label="Anterior" className="absolute left-0 top-24 bottom-48 w-1/3" onClick={prev}
-          onPointerDown={() => setPaused(true)} onPointerUp={() => setPaused(false)} onPointerLeave={() => setPaused(false)} />
-        <button aria-label="Siguiente" className="absolute right-0 top-24 bottom-48 w-2/3" onClick={next}
-          onPointerDown={() => setPaused(true)} onPointerUp={() => setPaused(false)} onPointerLeave={() => setPaused(false)} />
+        <button
+          type="button"
+          aria-label="Anterior"
+          className="absolute left-0 top-24 bottom-48 w-1/3 touch-manipulation"
+          onPointerDown={onZoneDown}
+          onPointerUp={() => onZoneUp("prev")}
+          onPointerCancel={onZoneCancel}
+          onPointerLeave={onZoneCancel}
+        />
+        <button
+          type="button"
+          aria-label="Siguiente"
+          className="absolute right-0 top-24 bottom-48 w-2/3 touch-manipulation"
+          onPointerDown={onZoneDown}
+          onPointerUp={() => onZoneUp("next")}
+          onPointerCancel={onZoneCancel}
+          onPointerLeave={onZoneCancel}
+        />
 
         <div className="absolute inset-x-0 top-0 pt-[max(0.75rem,env(safe-area-inset-top))] px-3">
           <div className="flex gap-1">
             {user.stories.map((s, i) => (
               <div key={s.id} className="h-[3px] flex-1 rounded-full bg-white/30 overflow-hidden">
-                <div className="h-full bg-white" style={{ width: `${i < si ? 100 : i === si ? progress * 100 : 0}%` }} />
+                <div className="h-full bg-white" style={{ width: `${i < safeSi ? 100 : i === safeSi ? progress * 100 : 0}%` }} />
               </div>
             ))}
           </div>
           <div className="flex items-center gap-2.5 mt-3">
-            <button className="flex items-center gap-2.5 min-w-0" onClick={() => { close(); navigate(user.isMe ? "/perfil" : `/u/${user.userId}`); }}>
+            <button type="button" className="flex items-center gap-2.5 min-w-0" onClick={() => { close(); navigate(user.isMe ? "/perfil" : `/u/${user.userId}`); }}>
               <Avatar src={user.avatarUrl} name={user.username} size={38} />
               <div className="text-left min-w-0">
                 <p className="text-white font-semibold text-sm truncate">{user.isMe ? "Tú" : user.username}</p>
@@ -189,9 +338,9 @@ function Viewer({ users, startUserId, needed }: { users: StoryUser[]; startUserI
               </div>
             </button>
             <div className="ml-auto flex items-center gap-1">
-              {story.track && <button onClick={() => setMuted(!muted)} className="size-10 grid place-items-center text-white">{muted ? <VolumeX className="size-5" /> : <Volume2 className="size-5" />}</button>}
-              {!user.isMe && <button onClick={() => setReporting(true)} className="size-10 grid place-items-center text-white/90" aria-label="Reportar"><Flag className="size-5" /></button>}
-              <button onClick={close} className="size-10 grid place-items-center text-white" aria-label="Cerrar"><X className="size-6" /></button>
+              {story.track && <button type="button" onClick={() => setMuted((m) => !m)} className="size-10 grid place-items-center text-white" aria-label={muted ? "Activar sonido" : "Silenciar"}>{muted ? <VolumeX className="size-5" /> : <Volume2 className="size-5" />}</button>}
+              {!user.isMe && <button type="button" onClick={() => setReporting(true)} className="size-10 grid place-items-center text-white/90" aria-label="Reportar"><Flag className="size-5" /></button>}
+              <button type="button" onClick={close} className="size-10 grid place-items-center text-white" aria-label="Cerrar"><X className="size-6" /></button>
             </div>
           </div>
         </div>
@@ -214,10 +363,10 @@ function Viewer({ users, startUserId, needed }: { users: StoryUser[]; startUserI
             <div className="mt-4">
               <p className="text-white/80 text-sm mb-2">¿La foto cumple la misión?</p>
               <div className="grid grid-cols-2 gap-3">
-                <button disabled={voting} onClick={() => cast(false)} className="tap h-14 rounded-2xl bg-white/15 backdrop-blur text-white font-bold flex items-center justify-center gap-2 border border-white/25">
+                <button type="button" disabled={voting} onClick={() => cast(false)} className="tap h-14 rounded-2xl bg-white/15 backdrop-blur text-white font-bold flex items-center justify-center gap-2 border border-white/25">
                   <ThumbsDown className="size-5" /> Falsa
                 </button>
-                <button disabled={voting} onClick={() => cast(true)} className="tap h-14 rounded-2xl bg-emerald-500 text-white font-bold flex items-center justify-center gap-2 shadow-lg">
+                <button type="button" disabled={voting} onClick={() => cast(true)} className="tap h-14 rounded-2xl bg-emerald-500 text-white font-bold flex items-center justify-center gap-2 shadow-lg">
                   <Check className="size-5" strokeWidth={3} /> Verdadera
                 </button>
               </div>

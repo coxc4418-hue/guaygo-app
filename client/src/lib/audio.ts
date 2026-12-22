@@ -198,3 +198,101 @@ export function clearTrackAudioCache(trackId: string) {
     urlCache.delete(trackId);
   }
 }
+
+// ---------------------------------------------------------------- global audio focus & safe playback
+type AudioOwner = "player" | "mission" | "story" | "upload";
+const focusStoppers = new Map<AudioOwner, () => void>();
+
+/** Ensures only ONE audio source plays anywhere in the app at any instant. */
+export function claimAudioFocus(owner: AudioOwner, stopSelf: () => void) {
+  for (const [k, stop] of focusStoppers) {
+    if (k !== owner) {
+      try { stop(); } catch { /* ignore */ }
+    }
+  }
+  focusStoppers.set(owner, stopSelf);
+}
+
+export function releaseAudioFocus(owner: AudioOwner) {
+  focusStoppers.delete(owner);
+}
+
+export function stopAllAudio(except?: AudioOwner) {
+  for (const [k, stop] of focusStoppers) {
+    if (k !== except) {
+      try { stop(); } catch { /* ignore */ }
+    }
+  }
+}
+
+/** Fully stops and releases an HTMLAudioElement so mobile WebViews never leak zombie playback. */
+export function destroyAudio(a: HTMLAudioElement | null | undefined) {
+  if (!a) return;
+  try {
+    a.ontimeupdate = null;
+    a.onended = null;
+    a.onloadedmetadata = null;
+    a.oncanplay = null;
+    a.onerror = null;
+    a.pause();
+    a.removeAttribute("src");
+    a.load();
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Loads `src` into `a`, waits for metadata before seeking to `startSec`
+ * (fixes Android WebView / Safari ignoring `currentTime` before `loadedmetadata`),
+ * and starts playback only if `isAlive()` is still true.
+ */
+export async function seekAndPlay(
+  a: HTMLAudioElement,
+  src: string,
+  startSec: number,
+  isAlive: () => boolean,
+  onDuration?: (dur: number) => void,
+): Promise<void> {
+  const safeStart = Math.max(0, Number.isFinite(startSec) ? startSec : 0);
+  a.preload = "auto";
+  a.src = src;
+
+  await new Promise<void>((resolve, reject) => {
+    if (!isAlive()) return resolve();
+    if (a.readyState >= 1) return resolve();
+    const cleanup = () => {
+      a.removeEventListener("loadedmetadata", onReady);
+      a.removeEventListener("canplay", onReady);
+      a.removeEventListener("error", onErr);
+      clearTimeout(timer);
+    };
+    const onReady = () => { cleanup(); resolve(); };
+    const onErr = () => { cleanup(); reject(new Error("No se pudo cargar el audio")); };
+    const timer = setTimeout(() => { cleanup(); resolve(); }, 6000);
+    a.addEventListener("loadedmetadata", onReady, { once: true });
+    a.addEventListener("canplay", onReady, { once: true });
+    a.addEventListener("error", onErr, { once: true });
+    try { a.load(); } catch { /* ignore */ }
+  });
+
+  if (!isAlive()) {
+    destroyAudio(a);
+    return;
+  }
+
+  const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : 0;
+  if (dur > 0 && onDuration) onDuration(dur);
+  const clamped = dur > 0 ? Math.min(safeStart, Math.max(0, dur - 0.5)) : safeStart;
+  if (clamped > 0) {
+    try { a.currentTime = clamped; } catch { /* ignore */ }
+  }
+  if (!isAlive()) {
+    destroyAudio(a);
+    return;
+  }
+  await a.play();
+  if (!isAlive()) {
+    destroyAudio(a);
+  }
+}

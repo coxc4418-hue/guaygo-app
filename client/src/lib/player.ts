@@ -1,6 +1,6 @@
 // Global persistent music player store — keeps playing seamlessly across all screens.
 import { create } from "zustand";
-import { resolveTrackAudio } from "./audio";
+import { resolveTrackAudio, claimAudioFocus, releaseAudioFocus } from "./audio";
 import { recordTrackPlay } from "./actions";
 import type { Track } from "./types";
 
@@ -106,12 +106,17 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     // If tapping the currently loaded track, just toggle play/pause
     if (cur?.id === track.id && a.src && !get().error) {
       set({ queue: nextQueue });
-      if (a.paused) await a.play().catch(() => {});
-      else a.pause();
+      if (a.paused) {
+        claimAudioFocus("player", () => get().pause());
+        await a.play().catch(() => {});
+      } else {
+        a.pause();
+      }
       return;
     }
 
     const seq = ++loadSeq;
+    claimAudioFocus("player", () => get().pause());
     a.pause();
     set({
       current: track,
@@ -127,9 +132,14 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     try {
       const src = await resolveTrackAudio(track);
       if (seq !== loadSeq) return;
+      claimAudioFocus("player", () => get().pause());
       a.src = src;
       a.currentTime = 0;
       await a.play();
+      if (seq !== loadSeq) {
+        a.pause();
+        return;
+      }
       if (!playedThisSession.has(track.id)) {
         playedThisSession.add(track.id);
         recordTrackPlay(track.id).catch(() => {});
@@ -145,19 +155,27 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     if (!st.current) return;
     const a = ensureAudio();
     if (!a.src || st.error) return st.playTrack(st.current, st.queue);
-    if (a.paused) await a.play().catch(() => {});
-    else a.pause();
+    if (a.paused) {
+      claimAudioFocus("player", () => get().pause());
+      await a.play().catch(() => {});
+    } else {
+      a.pause();
+    }
   },
 
   pause() {
+    loadSeq++;
     audioEl?.pause();
+    set({ playing: false, loading: false });
   },
 
   seek(sec) {
     const a = ensureAudio();
-    const dur = get().duration || a.duration || 0;
+    const dur = get().duration || (Number.isFinite(a.duration) ? a.duration : 0);
     const clamped = Math.max(0, Math.min(dur || sec, sec));
-    a.currentTime = clamped;
+    if (a.readyState >= 1) {
+      try { a.currentTime = clamped; } catch { /* ignore */ }
+    }
     set({ time: clamped });
   },
 
@@ -199,6 +217,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
 
   stop() {
     loadSeq++;
+    releaseAudioFocus("player");
     if (audioEl) {
       audioEl.pause();
       audioEl.removeAttribute("src");

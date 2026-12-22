@@ -64,8 +64,8 @@ export default function AuthPage() {
   async function social(p: Provider) {
     setBusy(p);
     try {
-      await socialLogin(p);
-      afterLogin("¡Bienvenido a GuayGo!");
+      const status = await socialLogin(p);
+      if (status !== "redirect") afterLogin("¡Bienvenido a GuayGo!");
     } catch (err) {
       if (!/cancel/i.test(errMsg(err))) toast.error(errMsg(err));
     } finally {

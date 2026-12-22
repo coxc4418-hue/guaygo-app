@@ -1,6 +1,7 @@
 import { create } from "zustand";
-import { onAuthStateChanged, type User } from "firebase/auth";
+import { getRedirectResult, onAuthStateChanged, type User } from "firebase/auth";
 import { auth } from "./firebase";
+import { isNative } from "./platform";
 import { startLive, stopLive } from "./live";
 import { ensureProfile, pendingName } from "./actions";
 
@@ -11,6 +12,13 @@ let started = false;
 export function initSession() {
   if (started) return;
   started = true;
+  if (!isNative) {
+    getRedirectResult(auth)
+      .then((res) => {
+        if (res?.user) return ensureProfile(res.user);
+      })
+      .catch((e) => console.warn("redirect auth", e));
+  }
   onAuthStateChanged(auth, async (user) => {
     if (user) {
       // a social sign-in may land here before its profile exists

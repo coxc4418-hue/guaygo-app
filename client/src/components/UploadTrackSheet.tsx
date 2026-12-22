@@ -3,7 +3,7 @@ import { Upload, Mic, Square, Link2, ImagePlus, Play, Pause, Sparkles, Music2, T
 import { toast } from "sonner";
 import { MUSIC_GENRES, MAX_TRACK_BYTES } from "@shared/game";
 import { uploadTrack } from "@/lib/actions";
-import { analyzeAudio, formatTime } from "@/lib/audio";
+import { analyzeAudio, formatTime, claimAudioFocus, releaseAudioFocus, destroyAudio } from "@/lib/audio";
 import { useLive } from "@/lib/live";
 import { takePhoto, haptic } from "@/lib/native";
 import { cn, errMsg } from "@/lib/utils";
@@ -68,20 +68,34 @@ export function UploadTrackSheet({
     return () => clearInterval(id);
   }, [recording]);
 
+  function stopPreview() {
+    if (previewAudio.current) {
+      destroyAudio(previewAudio.current);
+      previewAudio.current = null;
+    }
+    releaseAudioFocus("upload");
+    setPreviewPlaying(false);
+  }
+
   // Cleanup when modal closes or unmounts
   useEffect(() => {
     if (open) return;
-    previewAudio.current?.pause();
-    setPreviewPlaying(false);
+    stopPreview();
     stopRecorderMedia();
   }, [open]);
 
   useEffect(() => () => {
-    previewAudio.current?.pause();
+    stopPreview();
     stopRecorderMedia();
+  }, []);
+
+  useEffect(() => () => {
     if (coverPreview) URL.revokeObjectURL(coverPreview);
+  }, [coverPreview]);
+
+  useEffect(() => () => {
     if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
-  }, [coverPreview, audioPreviewUrl]);
+  }, [audioPreviewUrl]);
 
   function stopRecorderMedia() {
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
@@ -93,8 +107,7 @@ export function UploadTrackSheet({
   }
 
   function resetAudio() {
-    previewAudio.current?.pause();
-    setPreviewPlaying(false);
+    stopPreview();
     if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
     setAudioBlob(null);
     setAudioName("");
@@ -199,14 +212,15 @@ export function UploadTrackSheet({
   function togglePreview() {
     if (!audioPreviewUrl) return;
     if (previewPlaying) {
-      previewAudio.current?.pause();
-      setPreviewPlaying(false);
+      stopPreview();
       return;
     }
-    const a = previewAudio.current && previewAudio.current.src === audioPreviewUrl ? previewAudio.current : new Audio(audioPreviewUrl);
+    stopPreview();
+    claimAudioFocus("upload", stopPreview);
+    const a = new Audio(audioPreviewUrl);
     a.onended = () => setPreviewPlaying(false);
-    a.play().catch(() => {});
     previewAudio.current = a;
+    a.play().catch(() => setPreviewPlaying(false));
     setPreviewPlaying(true);
   }
 

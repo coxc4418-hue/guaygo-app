@@ -43,6 +43,50 @@ export function cacheUser(u: UserDoc) {
   notifyUsers();
 }
 
+/**
+ * Optimistically patches a user's points & missions in local caches and live store
+ * right after a write commits, so UI updates instantaneously without waiting for a server round-trip.
+ */
+export function patchLocalPoints(
+  uid: string,
+  deltaPoints: number,
+  deltaMissions = 0,
+  leagueId?: string,
+  season?: number,
+) {
+  if (!uid || (!deltaPoints && !deltaMissions)) return;
+  const cached = userCache.get(uid);
+  if (cached) {
+    const nextPts = Math.max(0, (cached.points || 0) + deltaPoints);
+    const nextMissions = Math.max(0, (cached.missions || 0) + deltaMissions);
+    userCache.set(uid, toPublic({ ...cached, points: nextPts, missions: nextMissions }));
+    notifyUsers();
+  }
+  const st = useLive.getState();
+  const patch: Partial<LiveState> = {};
+  if (st.me && st.me.id === uid) {
+    const updatedMe: UserDoc = {
+      ...st.me,
+      points: Math.max(0, (st.me.points || 0) + deltaPoints),
+      missions: Math.max(0, (st.me.missions || 0) + deltaMissions),
+    };
+    userCache.set(uid, toPublic(updatedMe));
+    patch.me = updatedMe;
+  }
+  if (leagueId && st.league?.id === leagueId) {
+    const targetSeason = season ?? st.league.season;
+    let changed = false;
+    const nextMembers = st.members.map((m) => {
+      if (m.id !== uid) return m;
+      changed = true;
+      const base = m.season === targetSeason ? m.points : 0;
+      return { ...m, season: targetSeason, points: Math.max(0, base + deltaPoints) };
+    });
+    if (changed) patch.members = nextMembers;
+  }
+  if (Object.keys(patch).length) set(patch);
+}
+
 /** Loads profiles in batches of 30 (one query per batch). */
 export function requestUsers(ids: string[]) {
   let added = false;
@@ -125,12 +169,44 @@ const set = useLive.setState;
 
 let subs: Unsubscribe[] = [];
 let leagueSubs: Unsubscribe[] = [];
+let memberUsersSub: { key: string; unsubs: Unsubscribe[] } | null = null;
 let leagueKey = "";
 let timers: ReturnType<typeof setInterval>[] = [];
+
+function stopMemberUsers() {
+  if (!memberUsersSub) return;
+  memberUsersSub.unsubs.forEach((u) => u());
+  memberUsersSub = null;
+}
+
+/** Keeps all league members' user docs (points, level, avatar, online) synced in real time. */
+function watchMemberUsers(ids: string[]) {
+  const unique = [...new Set(ids.filter(Boolean))].sort();
+  const key = unique.join(",");
+  if (memberUsersSub?.key === key) return;
+  stopMemberUsers();
+  if (!unique.length) return;
+  const unsubs: Unsubscribe[] = [];
+  for (let i = 0; i < unique.length; i += 30) {
+    const chunk = unique.slice(i, i + 30);
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, "users"), where(documentId(), "in", chunk)),
+        (snap) => {
+          snap.forEach((d) => userCache.set(d.id, toPublic(convert<UserDoc>(d.id, d.data()))));
+          notifyUsers();
+        },
+        fail("memberUsers"),
+      ),
+    );
+  }
+  memberUsersSub = { key, unsubs };
+}
 
 function stopLeague() {
   leagueSubs.forEach((u) => u());
   leagueSubs = [];
+  stopMemberUsers();
   leagueKey = "";
   completionsSub?.unsub();
   completionsSub = null;
@@ -242,7 +318,9 @@ function watchLeague(lid: string | null, uid: string) {
   leagueSubs.push(onSnapshot(collection(db, "leagues", lid, "members"), (s) => {
     const members = s.docs.map((d) => convert<MemberDoc>(d.id, d.data()));
     set({ members });
-    requestUsers(members.map((m) => m.id));
+    const ids = members.map((m) => m.id);
+    requestUsers(ids);
+    watchMemberUsers(ids);
     // kicked out (my member doc is gone): free my profile for another league
     if (!s.metadata.fromCache && !members.some((m) => m.id === uid)) {
       updateDoc(doc(db, "users", uid), { leagueId: null }).catch(() => {});

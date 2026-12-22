@@ -5,10 +5,10 @@ import {
 } from "firebase/firestore";
 import {
   createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, signOut, deleteUser,
-  GoogleAuthProvider, OAuthProvider, signInWithPopup, signInWithCredential, updateProfile as updateAuthProfile, type User as AuthUser,
+  GoogleAuthProvider, OAuthProvider, signInWithPopup, signInWithRedirect, signInWithCredential, updateProfile as updateAuthProfile, type User as AuthUser,
 } from "firebase/auth";
 import { auth, db } from "./firebase";
-import { useLive, cacheUser } from "./live";
+import { useLive, cacheUser, patchLocalPoints } from "./live";
 import { isNative, platform } from "./platform";
 import { missionPhoto, chatPhoto, avatarPhoto, logoPhoto } from "./images";
 import { analyzeAudio, sliceAudioToChunks, fallbackPeaks, clearTrackAudioCache } from "./audio";
@@ -37,6 +37,11 @@ function friendly(e: any): never {
     "auth/too-many-requests": "Demasiados intentos. Espera unos minutos.",
     "auth/network-request-failed": "Sin conexión. Revisa tu internet.",
     "auth/popup-closed-by-user": "Inicio de sesión cancelado",
+    "auth/cancelled-popup-request": "Inicio de sesión cancelado",
+    "auth/popup-blocked": "Tu navegador bloqueó la ventana de Google. Redirigiendo…",
+    "auth/account-exists-with-different-credential": "Ya existe una cuenta con ese correo. Inicia sesión con correo y contraseña.",
+    "auth/unauthorized-domain": "Dominio no autorizado para iniciar sesión con Google.",
+    "auth/operation-not-allowed": "El acceso con Google no está habilitado en este momento.",
     "auth/requires-recent-login": "Por seguridad, cierra sesión y vuelve a entrar antes de hacer esto",
     "permission-denied": "No tienes permiso para hacer esto",
     unavailable: "Sin conexión. Revisa tu internet.",
@@ -155,25 +160,38 @@ async function sha256Hex(text: string) {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export const socialLogin = (provider: "google" | "apple") => guard(async () => {
+export const socialLogin = (provider: "google" | "apple") => guard(async (): Promise<"ok" | "redirect"> => {
   if (!isNative) {
     const p = provider === "google" ? new GoogleAuthProvider() : new OAuthProvider("apple.com");
+    if (provider === "google") (p as GoogleAuthProvider).setCustomParameters({ prompt: "select_account" });
     if (provider === "apple") (p as OAuthProvider).addScope("email");
-    const cred = await signInWithPopup(auth, p);
-    await ensureProfile(cred.user);
-    return;
+    try {
+      const cred = await signInWithPopup(auth, p);
+      await ensureProfile(cred.user);
+      return "ok";
+    } catch (e: any) {
+      const c = e?.code || "";
+      if (c === "auth/popup-blocked" || c === "auth/operation-not-supported-in-this-environment") {
+        await signInWithRedirect(auth, p);
+        return "redirect";
+      }
+      throw e;
+    }
   }
   const { nativeSignIn } = await import("./social");
   if (provider === "google") {
-    const { idToken } = await nativeSignIn("google");
+    const { idToken, name } = await nativeSignIn("google");
     const cred = await signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
-    await ensureProfile(cred.user);
+    if (name && !cred.user.displayName) await updateAuthProfile(cred.user, { displayName: name }).catch(() => {});
+    await ensureProfile(cred.user, name);
+    return "ok";
   } else {
     const rawNonce = code(24);
     const { idToken, name } = await nativeSignIn("apple", await sha256Hex(rawNonce));
     const cred = await signInWithCredential(auth, new OAuthProvider("apple.com").credential({ idToken, rawNonce }));
     if (name && !cred.user.displayName) await updateAuthProfile(cred.user, { displayName: name }).catch(() => {});
-    await ensureProfile(cred.user);
+    await ensureProfile(cred.user, name);
+    return "ok";
   }
 });
 
@@ -409,9 +427,12 @@ export const vote = (c: Completion, isValid: boolean) => guard(async () => {
         tx.update(mref, { points: base + cur.points, season: cur.season, award });
       }
     }
-    return { status, points: cur.points as number, owner: cur.userId as string, title: cur.title as string };
+    return { status, points: cur.points as number, owner: cur.userId as string, title: cur.title as string, season: cur.season as number };
   });
-  if (result.status === "valid") notify([result.owner], { type: "validated", title: "¡Foto validada! ✅", body: `"${result.title}": ganaste ${result.points} puntos`, link: "/perfil" });
+  if (result.status === "valid") {
+    patchLocalPoints(result.owner, result.points, 1, lid, result.season);
+    notify([result.owner], { type: "validated", title: "¡Foto validada! ✅", body: `"${result.title}": ganaste ${result.points} puntos`, link: "/perfil" });
+  }
   if (result.status === "invalid") notify([result.owner], { type: "rejected", title: "Foto rechazada", body: `Tu liga no validó "${result.title}". ¡Inténtalo de nuevo!`, link: "/misiones" });
   return result;
 });
@@ -425,6 +446,7 @@ export const deleteCompletion = (c: Completion) => guard(async () => {
   // points earned with a deleted photo are given back
   if (c.status === "valid" && c.userId === uid) {
     const me = st().me;
+    patchLocalPoints(uid, -c.points, -1, c.leagueId, c.season);
     if (me) await updateDoc(doc(db, "users", uid), { points: Math.max(0, me.points - c.points), missions: Math.max(0, me.missions - 1) }).catch(() => {});
     const m = st().members.find((x) => x.id === uid);
     if (m && m.season === c.season) await updateDoc(doc(db, "leagues", c.leagueId, "members", uid), { points: Math.max(0, m.points - c.points) }).catch(() => {});
@@ -473,6 +495,10 @@ export const acceptFriend = (key: string) => guard(async () => {
     for (const id of [a, b]) batch.update(doc(db, "users", id), { points: increment(FRIEND_BONUS), award: `f:${key}` });
   }
   await batch.commit();
+  if (!rewarded) {
+    patchLocalPoints(a, FRIEND_BONUS, 0);
+    patchLocalPoints(b, FRIEND_BONUS, 0);
+  }
   notify([other], { type: "friend_accepted", title: "¡Nueva amistad! 🤝", body: `${st().me?.username} aceptó tu solicitud${rewarded ? "" : `. +${FRIEND_BONUS} puntos`}`, link: `/u/${uid}` });
   return rewarded ? 0 : FRIEND_BONUS;
 });
